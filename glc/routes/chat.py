@@ -285,8 +285,51 @@ def _required_caps(req: ChatRequest):
     return caps
 
 
+_IMAGE_FETCH_TIMEOUT = 30
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20 MB hard cap (P2-5: unbounded response DoS)
+_MAX_REDIRECTS = 5
+
+# C1: SSRF via the image URL resolver. Block loopback, private, and
+# link-local ranges for both IPv4 and IPv6 so the gateway can't be made to
+# fetch cloud metadata endpoints or internal-only services on the caller's
+# behalf. Every redirect hop is re-checked, not just the first URL.
+_BLOCKED_NETWORKS = [
+    __import__("ipaddress").ip_network(n)
+    for n in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "0.0.0.0/8",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+]
+
+
+async def _resolve_host_blocked(hostname: str) -> bool:
+    import asyncio
+    import ipaddress
+    import socket
+
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, hostname, None)
+    except socket.gaierror:
+        return True  # unresolvable host: fail closed
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return True
+        if any(ip in net for net in _BLOCKED_NETWORKS):
+            return True
+    return False
+
+
 async def _resolve_image_urls(messages):
     import base64
+    from urllib.parse import urljoin, urlparse
 
     import httpx as _httpx
 
@@ -295,15 +338,40 @@ async def _resolve_image_urls(messages):
             "User-Agent": "Mozilla/5.0 (compatible; GLCv1/0.1; +image-resolver)",
             "Accept": "image/*,*/*;q=0.8",
         }
-        async with _httpx.AsyncClient(timeout=30, follow_redirects=True, headers=headers) as c:
-            try:
-                r = await c.get(url)
-                r.raise_for_status()
-            except _httpx.HTTPError as e:
-                raise HTTPException(400, f"failed to fetch image url {url!r}: {e}")
-            mt = (r.headers.get("content-type") or "image/png").split(";")[0].strip()
-            b64 = base64.b64encode(r.content).decode()
-            return f"data:{mt};base64,{b64}"
+        current = url
+        async with _httpx.AsyncClient(timeout=_IMAGE_FETCH_TIMEOUT, follow_redirects=False, headers=headers) as c:
+            for _ in range(_MAX_REDIRECTS):
+                parsed = urlparse(current)
+                if parsed.scheme not in ("http", "https"):
+                    raise HTTPException(400, "unsupported image URL scheme")
+                if not parsed.hostname or await _resolve_host_blocked(parsed.hostname):
+                    raise HTTPException(400, "image URL host is not allowed")
+                try:
+                    async with c.stream("GET", current) as r:
+                        if r.status_code in (301, 302, 303, 307, 308):
+                            location = r.headers.get("location")
+                            if not location:
+                                raise HTTPException(400, "redirect with no Location header")
+                            current = urljoin(current, location)
+                            continue
+                        r.raise_for_status()
+                        content_length = int(r.headers.get("content-length") or 0)
+                        if content_length > _MAX_IMAGE_BYTES:
+                            raise HTTPException(413, "image exceeds size limit")
+                        chunks = []
+                        total = 0
+                        async for chunk in r.aiter_bytes(chunk_size=65536):
+                            total += len(chunk)
+                            if total > _MAX_IMAGE_BYTES:
+                                raise HTTPException(413, "image exceeds size limit")
+                            chunks.append(chunk)
+                        mt = (r.headers.get("content-type") or "image/png").split(";")[0].strip()
+                        b64 = base64.b64encode(b"".join(chunks)).decode()
+                        return f"data:{mt};base64,{b64}"
+                except _httpx.HTTPError:
+                    # C4: don't leak upstream host/error detail to the caller.
+                    raise HTTPException(400, "failed to fetch image url")
+            raise HTTPException(400, "too many redirects resolving image url")
 
     out = []
     for m in messages:
@@ -605,7 +673,10 @@ async def chat(req: ChatRequest, request: Request):
                 tag += f" → backoff {secs:.0f}s ({reason})"
             all_attempts.append({"provider": name, "reason": tag})
             if explicit_override or not getattr(e, "retryable", True):
-                raise HTTPException(502, f"{name} failed: {e}")
+                # C4: the full provider error (often includes upstream host/
+                # endpoint detail) is already in db.log_call's error field
+                # above; don't also hand it to an unauthenticated caller.
+                raise HTTPException(502, "upstream provider request failed")
             candidates = [c for c in candidates if c != name]
             continue
         except HTTPException:
@@ -630,11 +701,14 @@ async def chat(req: ChatRequest, request: Request):
             )
             all_attempts.append({"provider": name, "reason": f"exception: {str(e)[:120]}"})
             if explicit_override:
-                raise HTTPException(502, f"{name} failed: {e}")
+                raise HTTPException(502, "upstream provider request failed")
             candidates = [c for c in candidates if c != name]
             continue
 
-    raise HTTPException(503, f"all providers unavailable. attempts: {all_attempts}. last_error: {last_err}")
+    # C4: attempts/last_err carry upstream detail (hosts, error strings) and
+    # are already recorded per-call via db.log_call; keep the client-facing
+    # message generic.
+    raise HTTPException(503, "all configured providers are currently unavailable")
 
 
 @router.post("/v1/chat/batch")
@@ -710,13 +784,15 @@ async def embed(req: EmbedRequest, request: Request):
             override=req.provider,
             call_role="embed",
         )
+        # C4: full error already recorded via db.log_call above; keep the
+        # client-facing message generic (no upstream host/detail leak).
         if req.provider:
             if e.status == 429:
-                raise HTTPException(429, f"{req.provider} rate-limited: {e}")
+                raise HTTPException(429, "embedding provider rate-limited")
             if e.status == 400:
-                raise HTTPException(400, str(e))
-            raise HTTPException(502, f"{req.provider} embed failed: {e}")
-        raise HTTPException(503, str(e))
+                raise HTTPException(400, "invalid embedding request")
+            raise HTTPException(502, "embedding provider request failed")
+        raise HTTPException(503, "no embedding provider available")
 
     db.log_call(
         provider=name,
