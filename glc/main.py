@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import HTMLResponse
 
 ROOT = Path(__file__).parent
@@ -31,8 +31,14 @@ from glc.routes import control as control_route  # noqa: E402
 from glc.routes import speak as speak_route  # noqa: E402
 from glc.routes import transcribe as transcribe_route  # noqa: E402
 from glc.routing import Router, RouterPool  # noqa: E402
+from glc.security.auth import require_install_token  # noqa: E402
 
 PORT = int(os.getenv("GLC_PORT", "8111"))
+
+# A2: disable the interactive API explorer in production deployments. Set
+# GLC_DISABLE_DOCS=1 in the Modal image/secret for public deployments; left
+# enabled by default for local dev so `uv run glc serve` still shows /docs.
+_DISABLE_DOCS = os.getenv("GLC_DISABLE_DOCS", "0") == "1"
 
 
 def _install_sighup_reload() -> None:
@@ -73,11 +79,24 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="GLC v1 — Gateway for LLMs and Channels", lifespan=lifespan)
+app = FastAPI(
+    title="GLC v1 — Gateway for LLMs and Channels",
+    lifespan=lifespan,
+    docs_url=None if _DISABLE_DOCS else "/docs",
+    redoc_url=None if _DISABLE_DOCS else "/redoc",
+    openapi_url=None if _DISABLE_DOCS else "/openapi.json",
+)
 
-app.include_router(chat_route.router)
-app.include_router(transcribe_route.router)
-app.include_router(speak_route.router)
+# A1/A2: every route in chat_route (the LLM data plane: /v1/chat, /v1/vision,
+# /v1/embed, /v1/chat/batch — plus the info-disclosure listings: /v1/status,
+# /v1/providers, /v1/capabilities, /v1/cost/by_agent, /v1/calls, /v1/routers,
+# /v1/embedders) and the voice routes (/v1/speak, /v1/transcribe) used to be
+# reachable by anyone with the URL. Gate them behind the same install token
+# /v1/control/* already requires.
+_auth = [Depends(require_install_token)]
+app.include_router(chat_route.router, dependencies=_auth)
+app.include_router(transcribe_route.router, dependencies=_auth)
+app.include_router(speak_route.router, dependencies=_auth)
 app.include_router(control_route.router)
 app.include_router(channels_route.router)
 
