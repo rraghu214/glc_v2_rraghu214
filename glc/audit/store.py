@@ -32,7 +32,16 @@ def _resolve_path() -> str:
 def _conn():
     p = _resolve_path()
     Path(p).parent.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(p, isolation_level=None)  # autocommit; each insert flushes
+    c = sqlite3.connect(p, isolation_level=None, timeout=5)  # autocommit; each insert flushes
+    # A6: this file lives on a Modal Volume shared by every container. Under
+    # autoscale (min_containers=0 but the Function scales up under load),
+    # more than one container can hold this file open at once. The default
+    # rollback-journal mode takes an exclusive lock for every write, so
+    # concurrent writers from different containers can hit "database is
+    # locked" or, worse, a corrupted/truncated log. WAL allows concurrent
+    # readers alongside a single writer and queues writers instead of
+    # failing outright.
+    c.execute("PRAGMA journal_mode=WAL")
     c.row_factory = sqlite3.Row
     try:
         yield c

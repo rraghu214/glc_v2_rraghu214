@@ -22,23 +22,26 @@ app = modal.App("glc-v1-gateway")
 # audit/schema.sql, and the channel catalogue.
 LOCAL_GLC = Path(__file__).parent / "glc"
 
-# The image = a Linux box with Python 3.11, the same dependencies as
-# pyproject.toml, the glc package copied in, and GLC_CONFIG_DIR pointed at the
-# Volume mount so all databases land on persistent storage instead of the
-# throwaway container filesystem.
+REQUIREMENTS_FILE = Path(__file__).parent / "requirements-modal.txt"
+
+# The image = a Linux box with Python 3.11, the glc package copied in, and
+# GLC_CONFIG_DIR pointed at the Volume mount so all databases land on
+# persistent storage instead of the throwaway container filesystem.
+#
+# A5: this used to be .pip_install("fastapi>=0.110", ...) with open-ended
+# `>=` ranges, so a `uv sync` (or a Modal image rebuild) on a different day
+# could resolve entirely different transitive dependency versions than what
+# was tested — a supply-chain reproducibility gap, not just a style nit.
+# requirements-modal.txt is generated from uv.lock (`uv export --format
+# requirements.txt --no-dev --no-hashes`), so every package here is pinned
+# to the exact version this project's own lockfile resolved. Base-image
+# digest pinning (the other half of A5) isn't available the same way
+# through Modal's debian_slim() builder as it is for a raw
+# `from_registry("debian:12-slim@sha256:...")` base — noted as a further-
+# hardening item in FINDINGS.md rather than silently skipped.
 image = (
     modal.Image.debian_slim(python_version="3.11")
-    .pip_install(
-        "fastapi>=0.110",
-        "uvicorn[standard]>=0.27",
-        "httpx>=0.27",
-        "python-dotenv>=1.0",
-        "pydantic>=2.6",
-        "jsonschema>=4.21",
-        "pyyaml>=6.0",
-        "websockets>=12.0",
-        "twilio>=9.0",
-    )
+    .pip_install_from_requirements(str(REQUIREMENTS_FILE))
     .env({"GLC_CONFIG_DIR": "/data/glc", "GLC_DISABLE_DOCS": "1"})
     .add_local_dir(str(LOCAL_GLC), remote_path="/root/glc")
 )

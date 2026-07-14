@@ -16,17 +16,28 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DEFAULT_DIR = Path(os.path.expanduser("~/.glc"))
-DB_PATH = os.getenv("GLC_GATEWAY_DB", str(DEFAULT_DIR / "gateway.sqlite"))
 
 
-def _ensure_parent() -> None:
-    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+def _resolve_path() -> str:
+    """Resolve at call time, not import time (P2-10: this used to be a
+    module-level constant, DB_PATH = os.getenv(...), evaluated once at
+    import. A test harness or a Modal restart that sets GLC_GATEWAY_DB
+    after the module is first imported would silently keep writing to the
+    old path. glc/audit/store.py already resolves at call time for this
+    exact reason; this now matches that pattern)."""
+    return os.getenv("GLC_GATEWAY_DB", str(DEFAULT_DIR / "gateway.sqlite"))
 
 
 @contextmanager
 def conn():
-    _ensure_parent()
-    c = sqlite3.connect(DB_PATH)
+    p = _resolve_path()
+    Path(p).parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(p, timeout=5)
+    # P2-8/A6: this ledger lives on the same shared Modal Volume as the
+    # audit log, with the same multi-container concurrent-write exposure
+    # named in A6 for audit.sqlite — WAL lets concurrent containers queue
+    # writes instead of hitting "database is locked" or corrupting the file.
+    c.execute("PRAGMA journal_mode=WAL")
     c.row_factory = sqlite3.Row
     try:
         yield c

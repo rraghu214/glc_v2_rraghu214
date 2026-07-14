@@ -72,3 +72,12 @@ def test_jsonifies_complex_params():
     )
     rows = query(limit=1)
     assert "nested" in rows[0]["params_json"]
+
+
+def test_journal_mode_is_wal():
+    """A6: this file lives on a shared Modal Volume across containers;
+    the default rollback journal takes an exclusive lock per write, which
+    corrupts or blocks under concurrent multi-container writers."""
+    with store._conn() as c:
+        mode = c.execute("PRAGMA journal_mode").fetchone()[0]
+    assert mode.lower() == "wal"

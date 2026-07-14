@@ -5,6 +5,11 @@
 defaults:
   rate_limits:
     messages_per_minute: 30
+    # P2-1: configured and loaded, but NOT currently enforced anywhere —
+    # there is no tool-dispatch layer yet for RateLimiter.check_tool_call()
+    # to be called from (S11 scaffold: the channel WS handler is a stub
+    # echo, not a real agent/tool runtime). See glc/security/rate_limits.py
+    # and FINDINGS.md. Do not assume this cap is doing anything today.
     tool_calls_per_minute: 20
   allowed_senders: []            # empty == owner-only by default
   mention_only_in_public: true

@@ -86,6 +86,13 @@ class RateLimiter:
         return self._check(channel, user_id, "messages")
 
     def check_tool_call(self, channel: str, user_id: str) -> tuple[bool, str]:
+        """P2-1: this has no call site anywhere in the codebase today.
+        tool_calls_per_minute is loaded from channels.yaml and looks
+        enforced, but isn't — there is no tool-dispatch layer yet for an
+        agent runtime to call this from (S11 scaffold: the channel WS
+        handler is a stub echo). Kept and tested so the correct call site
+        can call it directly once that runtime exists, instead of the cap
+        silently doing nothing forever. See FINDINGS.md."""
         return self._check(channel, user_id, "tool_calls")
 
     def _check(self, channel: str, user_id: str, kind: str) -> tuple[bool, str]:
