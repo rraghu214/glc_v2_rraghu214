@@ -46,7 +46,10 @@ class ChatRequest(BaseModel):
     system: str | list[CacheableSystemBlock] | None = None
     provider: str | None = None
     model: str | None = None
-    max_tokens: int = 2048
+    # C5: a hard per-request token budget. Uncapped max_tokens let one
+    # unauthenticated-turned-authenticated caller request an arbitrarily
+    # large completion, defeating request-count rate limiting entirely.
+    max_tokens: int = Field(default=2048, ge=1, le=32000)
     temperature: float = 0.7
     stream: bool = False
 
@@ -127,10 +130,15 @@ class ChatResponse(BaseModel):
 
 class BatchChatRequest(BaseModel):
     """V8 batch endpoint. The gateway dispatches the inner calls with
-    bounded parallelism so providers' rate limits are respected centrally."""
+    bounded parallelism so providers' rate limits are respected centrally.
 
-    calls: list[ChatRequest]
-    max_concurrency: int = 4
+    P2-6: neither field had a ceiling. A caller could send max_concurrency=
+    500 with hundreds of calls and fire that many simultaneous upstream LLM
+    requests from one unauthenticated-turned-authenticated POST, burning
+    budget far faster than any per-request rate limit accounts for."""
+
+    calls: list[ChatRequest] = Field(max_length=100)
+    max_concurrency: int = Field(default=4, ge=1, le=16)
 
 
 class VisionRequest(BaseModel):

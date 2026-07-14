@@ -32,6 +32,7 @@ from glc.routes import speak as speak_route  # noqa: E402
 from glc.routes import transcribe as transcribe_route  # noqa: E402
 from glc.routing import Router, RouterPool  # noqa: E402
 from glc.security.auth import require_install_token  # noqa: E402
+from glc.security.rate_limits import enforce_http_rate_limit  # noqa: E402
 
 PORT = int(os.getenv("GLC_PORT", "8111"))
 
@@ -93,7 +94,7 @@ app = FastAPI(
 # /v1/embedders) and the voice routes (/v1/speak, /v1/transcribe) used to be
 # reachable by anyone with the URL. Gate them behind the same install token
 # /v1/control/* already requires.
-_auth = [Depends(require_install_token)]
+_auth = [Depends(require_install_token), Depends(enforce_http_rate_limit)]
 app.include_router(chat_route.router, dependencies=_auth)
 app.include_router(transcribe_route.router, dependencies=_auth)
 app.include_router(speak_route.router, dependencies=_auth)

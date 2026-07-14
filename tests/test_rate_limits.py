@@ -64,3 +64,15 @@ def test_tool_calls_separate_from_messages():
     assert r.check_message("x", "1")[0]
     # Tool call quota is its own bucket.
     assert r.check_tool_call("x", "1")[0]
+
+
+def test_counters_shared_across_instances():
+    """P2-7: two separate RateLimiter() objects (standing in for two Modal
+    containers) must share the same cap instead of each getting their own
+    independent budget."""
+    a = RateLimiter(default_mpm=2, default_tpm=2)
+    b = RateLimiter(default_mpm=2, default_tpm=2)
+    assert a.check_message("shared", "1")[0] is True
+    assert b.check_message("shared", "1")[0] is True
+    # Third message from either instance exceeds the shared cap of 2.
+    assert a.check_message("shared", "1")[0] is False
