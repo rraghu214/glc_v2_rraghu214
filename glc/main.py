@@ -98,7 +98,12 @@ _auth = [Depends(require_install_token), Depends(enforce_http_rate_limit)]
 app.include_router(chat_route.router, dependencies=_auth)
 app.include_router(transcribe_route.router, dependencies=_auth)
 app.include_router(speak_route.router, dependencies=_auth)
-app.include_router(control_route.router)
+# C6: /v1/control/pair/confirm already requires the install token
+# (control.py's own _require_token), but had no throttling on repeated
+# code-guess attempts once a caller has that token. Sharing the same
+# per-IP HTTP rate limiter as the data plane bounds that too, without
+# duplicating the token check control.py already does per-route.
+app.include_router(control_route.router, dependencies=[Depends(enforce_http_rate_limit)])
 app.include_router(channels_route.router)
 
 

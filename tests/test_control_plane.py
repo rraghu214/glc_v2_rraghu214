@@ -65,3 +65,19 @@ def test_pair_bad_trust_level_400(app_client, install_token):
         json={"channel": "x", "channel_user_id": "1", "trust_level": "untrusted"},
     )
     assert r.status_code == 400
+
+
+def test_confirm_is_rate_limited(app_client, install_token):
+    """C6: repeated code-guess attempts against /v1/control/pair/confirm
+    must be throttled, even from a caller that already holds the install
+    token."""
+    from glc.security.rate_limits import get_rate_limiter
+
+    get_rate_limiter().default_mpm = 2
+    h = {"Authorization": f"Bearer {install_token}"}
+    codes = [
+        app_client.post("/v1/control/pair/confirm", headers=h, json={"code": "000000"}).status_code
+        for _ in range(3)
+    ]
+    assert codes[:2] == [404, 404]  # unknown code, but request itself allowed
+    assert codes[2] == 429
