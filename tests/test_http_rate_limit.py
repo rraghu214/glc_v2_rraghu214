@@ -45,3 +45,21 @@ def test_batch_calls_length_is_bounded(app_client, install_token):
         headers=_auth(install_token),
     )
     assert r.status_code == 422
+
+
+def test_agent_and_session_are_validated(app_client, install_token):
+    """P2-2: agent/session used to be fully free-form and were written
+    straight into the cost ledger with no validation."""
+    r = app_client.post(
+        "/v1/chat",
+        json={"prompt": "hi", "session": "x" * 500},
+        headers=_auth(install_token),
+    )
+    assert r.status_code == 422
+
+    r = app_client.post(
+        "/v1/chat",
+        json={"prompt": "hi", "agent": "not a valid label; DROP TABLE calls;"},
+        headers=_auth(install_token),
+    )
+    assert r.status_code == 422

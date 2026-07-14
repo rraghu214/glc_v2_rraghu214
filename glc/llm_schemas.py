@@ -67,10 +67,19 @@ class ChatRequest(BaseModel):
 
     # New in V8: agent tag (which skill is calling) and session tag (which
     # flow-run). Used for cost-by-agent rollups and provider pinning via
-    # agent_routing.yaml. Both are free-form strings; the gateway logs them
-    # but does not validate them against any whitelist.
-    agent: str | None = None
-    session: str | None = None
+    # agent_routing.yaml.
+    #
+    # P2-2: these were fully free-form and unvalidated, and db.log_call()
+    # writes them straight into the cost ledger with no check that the
+    # caller has any right to that agent/session label. A caller could
+    # attribute their own token spend to another agent's/session's rollup
+    # (invariant 5: every stored fact must record its actual source).
+    # Full provenance requires per-caller identity, which this single
+    # shared install-token deployment doesn't have yet (see FINDINGS.md);
+    # bounding length/charset at least stops it being an open dumping
+    # ground for arbitrary or oversized labels.
+    agent: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    session: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class RouterDecision(BaseModel):
@@ -158,9 +167,9 @@ class VisionRequest(BaseModel):
     schema_name: str = "out"
     model: str | None = None
     provider: str | None = None
-    max_tokens: int = 1024
+    max_tokens: int = Field(default=1024, ge=1, le=32000)
     temperature: float = 0.0
-    agent: str | None = None
-    session: str | None = None
+    agent: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
+    session: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
     model_config = ConfigDict(populate_by_name=True)
